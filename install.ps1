@@ -7,12 +7,15 @@
     Service mode.
 
     Studio 2026.10 and later is distributed with the UiPath Platform installer.
-    This script downloads the online MSI of the LTS release
-    (e.g. UiPathPlatformLTS.26.10.msi), which installs the latest version of the
-    release, and installs Studio, Robot and Runtimes through a
-    platformConfig.json file. A classic installation is migrated, and an
-    existing UiPath Platform installation is updated. If the installed Robot
-    mode differs, the existing installation is uninstalled first.
+    The Studio version is resolved to an installer version through the LTS
+    channel definition (platformDefinitionChannels/lts-26-10/platform.definition.json)
+    and the installer manifests (platformManifests/platform.installer.manifest.<installer-version>.json).
+    The offline installer of that version (UiPathPlatformOffline.<installer-version>.exe)
+    then installs Studio, Robot and Runtimes through a platformConfig.json file,
+    with automatic updates disabled so that the installed version is kept.
+    A classic installation is migrated, and an existing UiPath Platform
+    installation is updated. If the installed Robot mode differs, or the
+    installed version is newer, the existing installation is uninstalled first.
 
     Earlier versions are installed with the classic UiPathStudio.msi. If UiPath
     Studio is already installed, the installed version is compared with the
@@ -29,7 +32,7 @@
     Because "irm | iex" cannot pass arguments, options can also be supplied
     through environment variables:
 
-        UIPATH_STUDIO_VERSION    e.g. 26.10 / 25.10.15 (omit for the latest LTS version)
+        UIPATH_STUDIO_VERSION    e.g. 26.10 / 26.10.1 / 25.10.15 (omit for the latest LTS version)
         UIPATH_SERVICE_MODE      1 = Service mode, 0 = User mode (default)
         UIPATH_ORCHESTRATOR_URL  e.g. https://cloud.uipath.com/org/tenant/orchestrator_
 
@@ -39,7 +42,7 @@
     UiPath Studio version to install.
       - Omitted        : the latest version of the latest LTS release (2026.10)
       - major.minor    : the latest version of that release, 26.10 or later (e.g. 26.10)
-      - full version   : that exact version, earlier than 26.10 only (e.g. 25.10.15)
+      - full version   : that exact version (e.g. 26.10.1 / 25.10.15)
 
 .PARAMETER ServiceMode
     Installs the Robot in Service mode. User mode is used when omitted.
@@ -285,27 +288,83 @@ function Install-ClassicStudio {
     Complete-Installation -ExitCode $exitCode -VersionLabel $targetVersion -LogPath $logPath
 }
 
+function Get-StudioReleaseInfo {
+    # Resolves the UiPath Platform installer version for a Studio version from the
+    # LTS channel definition and the installer manifests.
+    #   - major.minor (e.g. 26.10)  : the current installer of the channel
+    #   - full version (e.g. 26.10.1): the newest installer that ships that Studio version
+    param([string]$Version)
+
+    $release = [Version](($Version.Split('.') | Select-Object -First 2) -join '.')
+    $releaseName = "$($release.Major).$($release.Minor)"
+    $baseUrl = 'https://download.uipath.com/connected-installer'
+    $definitionUrl = "$baseUrl/platformDefinitionChannels/lts-$($release.Major)-$($release.Minor)/platform.definition.json"
+
+    Write-Host "Reading the installer list from $definitionUrl ..."
+    try {
+        $definition = Invoke-RestMethod -Uri $definitionUrl -UseBasicParsing
+    }
+    catch {
+        throw "Failed to read the installer list for release $releaseName. Check that the $releaseName LTS release exists. $($_.Exception.Message)"
+    }
+
+    if ($Version.Split('.').Count -eq 2) {
+        $candidates = @($definition.CurrentPlatform.Version)
+    }
+    else {
+        # Newest installer first; several installers may ship the same Studio version
+        $candidates = @($definition.Platforms | ForEach-Object { $_.Version } |
+            Sort-Object { [Version]$_ } -Descending)
+    }
+
+    $available = @()
+    foreach ($installerVersion in $candidates) {
+        $manifestUrl = "$baseUrl/platformManifests/platform.installer.manifest.$installerVersion.json"
+        try {
+            $manifest = Invoke-RestMethod -Uri $manifestUrl -UseBasicParsing
+        }
+        catch {
+            throw "Failed to read the installer manifest $manifestUrl. $($_.Exception.Message)"
+        }
+        $studioVersion = [string](@($manifest.Products | Where-Object { $_.Name -eq 'Studio' }) | Select-Object -First 1).Version
+        if (-not $studioVersion) { continue }
+        # Studio versions may carry a suffix, e.g. 26.10.0-cloud.25715
+        $normalized = ConvertTo-NormalizedVersion ($studioVersion -replace '-.*$', '')
+        $available += $studioVersion
+        if ($Version.Split('.').Count -eq 2 -or $normalized -eq (ConvertTo-NormalizedVersion $Version)) {
+            return [pscustomobject]@{
+                Release          = $releaseName
+                InstallerVersion = $installerVersion
+                StudioVersion    = $studioVersion
+                Normalized       = $normalized
+                DownloadUrl      = "$baseUrl/packages/Offline/UiPathPlatformOffline.$installerVersion.exe"
+            }
+        }
+    }
+    $list = ($available | ForEach-Object { $_ -replace '-.*$', '' } | Select-Object -Unique) -join ', '
+    throw "UiPath Studio $Version was not found in the $releaseName LTS release. Available versions: $list"
+}
+
 function Install-PlatformStudio {
-    # Studio 2026.10 and later: UiPath Platform online MSI (e.g. UiPathPlatformLTS.26.10.msi).
-    # The MSI downloads the products from its update channel during the installation,
-    # so it always installs the latest version of the release.
+    # Studio 2026.10 and later: UiPath Platform offline installer
+    # (UiPathPlatformOffline.<installer-version>.exe), which installs a fixed Studio version.
     param([string]$Version, [string]$Mode, [string]$OrchestratorUrl, [string]$Timestamp)
 
-    $release = [Version]$Version
-    $releaseName = "$($release.Major).$($release.Minor)"
-    $msiName = "UiPathPlatformLTS.$releaseName.msi"
-    $downloadUrl = "https://download.uipath.com/connected-installer/latest/lts-$($release.Major)-$($release.Minor)/$msiName"
+    $target = Get-StudioReleaseInfo $Version
+    $exeName = "UiPathPlatformOffline.$($target.InstallerVersion).exe"
 
-    $msiPath = Join-Path $env:TEMP "UiPathPlatformLTS-$releaseName-$Timestamp.msi"
+    $exePath = Join-Path $env:TEMP "UiPathPlatformOffline-$($target.InstallerVersion)-$Timestamp.exe"
     $configPath = Join-Path $env:TEMP "UiPathPlatform-config-$Timestamp.json"
     $logPath = Join-Path $env:TEMP "UiPathPlatform-install-$Timestamp.log"
     $uninstallLogPath = Join-Path $env:TEMP "UiPathPlatform-uninstall-$Timestamp.log"
 
-    Write-Host "  Installer        : $msiName (Studio, Robot, Runtimes)"
+    Write-Host "  Studio version   : $($target.StudioVersion)"
+    Write-Host "  Installer        : $exeName (Studio, Robot, Runtimes)"
     Write-Host ''
 
     $toUninstall = @()
     $existingCount = 0
+    $upToDate = 0
     $migrating = $false
     foreach ($product in @(Get-ClassicStudio)) {
         $existingCount++
@@ -329,12 +388,23 @@ function Install-PlatformStudio {
             Write-Host "Changing the mode from $($product.Mode) to $Mode requires reinstalling."
             $toUninstall += $product
         }
+        elseif (-not $product.Version -or $product.Version -lt $target.Normalized) {
+            Write-Host "Updating the existing UiPath Platform installation to $($target.StudioVersion)."
+        }
+        elseif ($product.Version -eq $target.Normalized) {
+            $upToDate++
+        }
         else {
-            Write-Host "Updating the existing UiPath Platform installation to the latest $releaseName version."
+            Write-Host "The installed version $($product.Version) is newer than $($target.StudioVersion)."
+            $toUninstall += $product
         }
     }
     if ($existingCount -eq 0) {
         Write-Host 'UiPath Studio is not installed. Performing a new installation.'
+    }
+    elseif ($upToDate -eq $existingCount) {
+        Write-Host "UiPath Studio $($target.StudioVersion) is already installed in $Mode mode. Nothing to do." -ForegroundColor Green
+        return
     }
 
     $robotParameters = [ordered]@{
@@ -350,7 +420,13 @@ function Install-PlatformStudio {
     }
 
     try {
-        Save-Installer -Url $downloadUrl -Path $msiPath -VersionLabel $releaseName
+        Write-Host 'The offline installer is about 2.5 GB; the download may take a while.'
+        Save-Installer -Url $target.DownloadUrl -Path $exePath -VersionLabel $target.StudioVersion
+
+        $signature = Get-AuthenticodeSignature -FilePath $exePath
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'UiPath') {
+            throw "The downloaded installer does not have a valid UiPath signature ($($signature.Status))."
+        }
 
         foreach ($product in $toUninstall) {
             Uninstall-Product $product $uninstallLogPath
@@ -362,23 +438,22 @@ function Install-PlatformStudio {
         # Write the configuration without a BOM (Windows PowerShell's UTF8 encoding adds one)
         [IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding($false)))
 
-        $msiArgs = @(
-            '/i', "`"$msiPath`"",
+        $installerArgs = @(
+            '/qn',
             'MSIINSTALLPERUSER=0',
+            # Keep the installed version; do not update from the channel automatically
+            'AUTO_UPDATE_DISABLED=1',
             "PLATFORM_CONFIGURATION_FILE=`"$configPath`"",
-            '/qn', '/norestart',
             '/l*v', "`"$logPath`""
         )
-        Write-Host 'Installing UiPath Studio (the products are downloaded during the installation; this may take several minutes) ...'
-        $exitCode = Invoke-Installer 'msiexec.exe' $msiArgs
+        Write-Host "Installing UiPath Studio $($target.StudioVersion) (this may take several minutes) ..."
+        $exitCode = Invoke-Installer $exePath $installerArgs
     }
     finally {
-        Remove-Item -Path $msiPath, $configPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path $exePath, $configPath -Force -ErrorAction SilentlyContinue
     }
 
-    $installedVersion = (@(Get-PlatformStudio) | Select-Object -First 1).Version
-    $versionLabel = if ($installedVersion) { $installedVersion } else { $releaseName }
-    Complete-Installation -ExitCode $exitCode -VersionLabel $versionLabel -LogPath $logPath
+    Complete-Installation -ExitCode $exitCode -VersionLabel $target.StudioVersion -LogPath $logPath
 }
 
 function Complete-Installation {
@@ -394,7 +469,6 @@ function Complete-Installation {
         1602 { throw "Installation was canceled. Log: $LogPath" }
         1618 { throw "Another installation is already in progress. Wait for it to finish and try again. Log: $LogPath" }
         4004 { throw "Insufficient disk space. Free up disk space and try again. Log: $LogPath" }
-        4026 { throw "A newer version of UiPath Studio is already installed than the one published on the channel. Log: $LogPath" }
         default { throw "Installation failed with exit code $ExitCode. Log: $LogPath" }
     }
     Write-Host "Installation log: $LogPath"
@@ -432,9 +506,8 @@ function Install-UiPathStudio {
     if (-not $usePlatform -and $Version.Split('.').Count -eq 2) {
         throw "Invalid version '$Version'. Versions earlier than 26.10 must be fully specified (e.g. 25.10.15)."
     }
-    if ($usePlatform -and $Version.Split('.').Count -ne 2) {
-        # The online MSI always installs the latest version of its release
-        throw "Invalid version '$Version'. For 26.10 and later, specify the release only (e.g. 26.10); the latest version of the release is installed."
+    if ($usePlatform -and $Version.Split('.').Count -gt 3) {
+        throw "Invalid version '$Version'. For 26.10 and later, specify the release (e.g. 26.10) or a version like 26.10.1."
     }
 
     if ($OrchestratorUrl -and $OrchestratorUrl -notmatch '^https?://') {
