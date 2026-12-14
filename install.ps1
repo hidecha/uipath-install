@@ -11,7 +11,7 @@
     channel definition (platformDefinitionChannels/lts-26-10/platform.definition.json)
     and the installer manifests (platformManifests/platform.installer.manifest.<installer-version>.json).
     The offline installer of that version (UiPathPlatformOffline.<installer-version>.exe)
-    then installs Studio, Robot and Runtimes through a platformConfig.json file,
+    then installs Studio, Robot, Assistant and Runtimes through a platformConfig.json file,
     with automatic updates disabled so that the installed version is kept.
     A classic installation is migrated, and an existing UiPath Platform
     installation is updated. If the installed Robot mode differs, or the
@@ -359,7 +359,7 @@ function Install-PlatformStudio {
     $uninstallLogPath = Join-Path $env:TEMP "UiPathPlatform-uninstall-$Timestamp.log"
 
     Write-Host "  Studio version   : $($target.StudioVersion)"
-    Write-Host "  Installer        : $exeName (Studio, Robot, Runtimes)"
+    Write-Host "  Installer        : $exeName (Studio, Robot, Assistant, Runtimes)"
     Write-Host ''
 
     $toUninstall = @()
@@ -415,6 +415,7 @@ function Install-PlatformStudio {
         Packages = @(
             [ordered]@{ PackageName = 'Studio'; InstallRequested = $true; Parameters = @{} }
             [ordered]@{ PackageName = 'Robot'; InstallRequested = $true; Parameters = $robotParameters }
+            [ordered]@{ PackageName = 'Assistant'; InstallRequested = $true; Parameters = @{} }
             [ordered]@{ PackageName = 'Runtimes'; InstallRequested = $true; Parameters = @{} }
         )
     }

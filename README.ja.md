@@ -91,7 +91,7 @@ Orchestrator URL を指定する場合:
 
 3. オフラインインストーラーを `%TEMP%` にダウンロードし、UiPath のデジタル署名を確認します
    (例: `https://download.uipath.com/connected-installer/packages/Offline/UiPathPlatformOffline.26.205.219.exe`)。
-4. `Studio`、`Robot`、`Runtimes` をインストールする `platformConfig.json` を作成し
+4. `Studio`、`Robot`、`Assistant`、`Runtimes` をインストールする `platformConfig.json` を作成し
    (サービスモードでは `REGISTER_ROBOT_SERVICE` = `True`、`SERVICE_URL` = Orchestrator URL)、次のコマンドを実行します。
 
    ```

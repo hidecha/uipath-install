@@ -91,7 +91,7 @@ With an Orchestrator URL:
 
 3. Downloads the offline installer to `%TEMP%` and verifies its UiPath digital signature
    (e.g. `https://download.uipath.com/connected-installer/packages/Offline/UiPathPlatformOffline.26.205.219.exe`).
-4. Writes a `platformConfig.json` that installs `Studio`, `Robot` and `Runtimes`
+4. Writes a `platformConfig.json` that installs `Studio`, `Robot`, `Assistant` and `Runtimes`
    (`REGISTER_ROBOT_SERVICE` = `True` in Service mode, `SERVICE_URL` = Orchestrator URL) and runs:
 
    ```
